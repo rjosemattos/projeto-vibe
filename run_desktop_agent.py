@@ -17,6 +17,7 @@ import json
 import socket
 import sys
 
+from app.core.crypto import KeyFileError
 from app.desktop_agent.service import DesktopSanitizerService
 
 SINGLE_INSTANCE_PORT = 47653
@@ -69,7 +70,11 @@ def run_self_test() -> int:
 def run_cli_sanitize(text_arg: str, as_json: bool) -> int:
     """Sanitiza o texto do argumento (ou da entrada padrão, com '-') e imprime o resultado."""
     text = sys.stdin.read() if text_arg == "-" else text_arg
-    service = DesktopSanitizerService()
+    try:
+        service = DesktopSanitizerService()
+    except KeyFileError as exc:
+        print(f"[ERRO] {exc}", file=sys.stderr)
+        return 1
     result = service.sanitize_prompt(text)
 
     if as_json:
@@ -225,9 +230,14 @@ def main() -> int:
     from app.desktop_agent.ui_hud import PromptSanitizerDesktopApp
 
     # Com --background o HUD começa oculto e o agente fica só na bandeja (modo usado no logon).
-    app = PromptSanitizerDesktopApp(start_hidden=args.background)
     try:
+        app = PromptSanitizerDesktopApp(start_hidden=args.background)
         app.run()
+    except KeyFileError as exc:
+        return _fatal(
+            f"{exc}\n\nRestaure o arquivo de uma cópia. Se não houver cópia, apague-o e importe o "
+            "backup (.psbackup) das regras."
+        )
     finally:
         lock.close()
     return 0

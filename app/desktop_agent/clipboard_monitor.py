@@ -78,9 +78,12 @@ class ClipboardGuardMonitor:
 
             result = self.service.sanitize_prompt(current_text)
             if result.changed:
+                # Se outro programa estiver usando o clipboard, tenta de novo na próxima verificação.
+                if not self.bridge.set_clipboard_text(result.sanitized_text):
+                    self._last_observed_hash = ""
+                    return None
                 # Registra o hash do texto já limpo para a próxima verificação não tratá-lo como novo.
                 self._last_observed_hash = result.sanitized_hash
-                self.bridge.set_clipboard_text(result.sanitized_text)
                 if self.on_sanitized_event:
                     self.on_sanitized_event(result, "AUTO_CLIPBOARD")
             return result
@@ -96,7 +99,8 @@ class ClipboardGuardMonitor:
                 self._last_observed_hash = captured_result.sanitized_hash
                 return captured_result.sanitized_text, captured_result.changed
 
-            self.bridge.capture_and_replace_active_chat(_sanitize_callback)
+            if self.bridge.capture_and_replace_active_chat(_sanitize_callback) is None:
+                return None
 
             if captured_result and self.on_sanitized_event:
                 self.on_sanitized_event(captured_result, "ACTIVE_CHAT_HOTKEY")

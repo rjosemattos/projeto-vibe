@@ -33,7 +33,7 @@ class SanitizationEngine:
         1. Se um tipo de entidade aparece uma única vez no prompt, usa [PREFIXO] (ex.: [CPF_USUARIO]).
         2. Se o tipo aparece mais de uma vez (entidades diferentes ou repetidas), usa tags numeradas
            [PREFIXO_1], [PREFIXO_2], sempre a mesma tag para o mesmo valor (pela normalized_key).
-        3. As substituições são feitas do fim para o começo do texto, para não deslocar as posições.
+        3. O texto é remontado em uma única passada, sem deslocar as posições das detecções.
         """
         if not detections:
             return text
@@ -73,15 +73,14 @@ class SanitizationEngine:
 
             entity_to_placeholder[f"{det.start}_{det.end}"] = placeholder
 
-        # Substitui da direita para a esquerda (ordem inversa de início)
-        # para que as posições dos caracteres anteriores continuem válidas
-        reverse_detections = sorted(detections, key=lambda d: d.start, reverse=True)
-        sanitized_chars = list(text)
+        # Monta o resultado em uma passada: trecho original, tag, trecho original, tag...
+        pieces: List[str] = []
+        position = 0
+        for det in chrono_detections:
+            pieces.append(text[position : det.start])
+            pieces.append(entity_to_placeholder[f"{det.start}_{det.end}"])
+            position = det.end
+        pieces.append(text[position:])
 
-        for det in reverse_detections:
-            key = f"{det.start}_{det.end}"
-            placeholder = entity_to_placeholder.get(key, f"[{det.type}]")
-            sanitized_chars[det.start : det.end] = list(placeholder)
-
-        return "".join(sanitized_chars)
+        return "".join(pieces)
 

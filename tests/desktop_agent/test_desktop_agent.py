@@ -6,7 +6,7 @@ from typing import List, Tuple
 import pytest
 
 from app.desktop_agent.clipboard_monitor import ClipboardGuardMonitor
-from app.desktop_agent.service import DesktopSanitizeResult, DesktopSanitizerService
+from app.desktop_agent.service import DesktopSanitizeResult, DesktopSanitizerService, RulesStoreError
 from app.desktop_agent.win32_bridge import IS_WINDOWS, Win32Bridge
 from app.models.response import SeverityLevel
 
@@ -181,11 +181,6 @@ def test_reads_legacy_store_with_user_id_and_drops_it_on_save(tmp_path: Path):
     service.create_rule("Projeto Vibe", "[PROJETO_SECRETO]")  # força uma nova gravação
     assert "user_id" not in store_file.read_text(encoding="utf-8")
 
-from app.desktop_agent.service import (
-    DesktopSanitizeResult,
-    DesktopSanitizerService,
-    RulesStoreError,
-)
 
 def _blocked_store_path(tmp_path: Path) -> Path:
     """Caminho cuja pasta é na verdade um arquivo: a gravação falha em qualquer sistema."""
@@ -193,11 +188,13 @@ def _blocked_store_path(tmp_path: Path) -> Path:
     blocker.write_text("x", encoding="utf-8")
     return blocker / "rules.enc.json"
 
+
 def test_create_rule_rolls_back_when_store_cannot_be_saved(tmp_path: Path):
     service = DesktopSanitizerService(storage_path=_blocked_store_path(tmp_path))
     with pytest.raises(RulesStoreError):
         service.create_rule("CESAR", "[COMPANY_SENSITIVE]")
-        assert service.list_rules() == []
+    assert service.list_rules() == []
+
 
 def test_update_and_delete_roll_back_when_store_cannot_be_saved(tmp_path: Path):
     service = DesktopSanitizerService(storage_path=tmp_path / "rules.enc.json")
@@ -208,4 +205,4 @@ def test_update_and_delete_roll_back_when_store_cannot_be_saved(tmp_path: Path):
     assert service.list_rules()[0].replacement_tag == "[COMPANY_SENSITIVE]"
     with pytest.raises(RulesStoreError):
         service.delete_rule(rule.id)
-        assert len(service.list_rules()) == 1
+    assert len(service.list_rules()) == 1

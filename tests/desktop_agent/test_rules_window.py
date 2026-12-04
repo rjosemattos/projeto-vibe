@@ -62,3 +62,39 @@ def test_import_with_correct_password_reports_result(tmp_path: Path, monkeypatch
     assert shown[0][0] == "info"
     assert shown[0][1].startswith("1 regra(s) importada(s)")
     assert [rule.masked_term for rule in destino.list_rules()] == ["C***R"]
+
+
+@pytest.fixture
+def app(tmp_path: Path, monkeypatch):
+    """HUD real, sem o ícone na bandeja; pula o teste onde não há tela."""
+    monkeypatch.setattr(ui_hud.PromptSanitizerDesktopApp, "_setup_system_tray", lambda self: None)
+    service = DesktopSanitizerService(storage_path=tmp_path / "rules.enc.json")
+    service.create_rule("CESAR", "[EMPRESA]")
+    try:
+        app = ui_hud.PromptSanitizerDesktopApp(service=service)
+    except ui_hud.tk.TclError:
+        pytest.skip("sem tela disponível")
+    yield app
+    if not app._closing:
+        app.shutdown()
+
+
+def test_hud_warns_about_unreadable_rules(app):
+    app.open_rules_manager()
+    app.root.update()
+    assert app.rules_count_label.cget("text") == "Regras CRUD: 1"
+
+    next(iter(app.service._rules.values())).replacement_tag = "[ADULTERADA]"
+    app._update_rules_counter()
+    assert "1 ilegível" in app.rules_count_label.cget("text")
+
+
+def test_closing_the_hud_keeps_protection_running_in_the_tray(app, monkeypatch):
+    monkeypatch.setattr(ui_hud, "IS_WINDOWS", True)
+    app._tray_icon = SimpleNamespace(stop=lambda: None)
+    app._on_close_clicked()
+    assert not app._closing and not app._hud_visible
+
+    app._ui_queue.put(app.shutdown)
+    app._process_ui_queue()  # encerrar pelo menu não pode reagendar a fila numa janela já fechada
+    assert app._closing

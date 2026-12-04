@@ -163,3 +163,11 @@ def test_custom_engine_no_cascade_replacement():
 
     # Na regex de passada única, "Alpha" vira "Beta" e continua "Beta"; o "Beta" que já existia vira "Gamma"
     assert sanitized == "Projeto Beta e Projeto Gamma."
+
+
+def test_no_cascade_between_case_sensitive_and_insensitive_rules():
+    rules = [
+        DecryptedRule(id="1", term="Alpha", replacement_tag="[BETA]", case_sensitive=True, match_whole_word=True),
+        DecryptedRule(id="2", term="beta", replacement_tag="[GAMA]", case_sensitive=False, match_whole_word=True),
+    ]
+    assert CustomObfuscationEngine.apply("Alpha alpha BETA", rules)[0] == "[BETA] alpha [GAMA]"

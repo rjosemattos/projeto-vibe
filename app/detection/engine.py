@@ -1,5 +1,6 @@
 """Motor de detecção: coordena os detectores e resolve trechos sobrepostos."""
 
+from bisect import bisect_left
 from typing import List, Optional
 from app.detection.base import BaseDetector, Detection
 from app.detection.detectors import (
@@ -80,21 +81,16 @@ class DetectionEngine:
             reverse=True,
         )
 
+        # As aceitas nunca se sobrepõem, então ficam ordenadas por posição e basta olhar as duas vizinhas.
         accepted: List[Detection] = []
-
+        starts: List[int] = []
         for candidate in sorted_candidates:
-            # Verifica sobreposição com as detecções já aceitas
-            has_overlap = False
-            for acc in accepted:
-                # Dois trechos se sobrepõem se max(inicio1, inicio2) < min(fim1, fim2)
-                if max(candidate.start, acc.start) < min(candidate.end, acc.end):
-                    has_overlap = True
-                    break
+            i = bisect_left(starts, candidate.start)
+            overlaps_previous = i > 0 and accepted[i - 1].end > candidate.start
+            overlaps_next = i < len(accepted) and accepted[i].start < candidate.end
+            if not overlaps_previous and not overlaps_next:
+                accepted.insert(i, candidate)
+                starts.insert(i, candidate.start)
 
-            if not has_overlap:
-                accepted.append(candidate)
-
-        # Retorna as detecções aceitas em ordem de aparição no texto
-        accepted.sort(key=lambda d: d.start)
         return accepted
 

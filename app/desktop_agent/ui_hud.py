@@ -6,27 +6,24 @@ dos chats de IA.
 """
 
 import queue
-import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable, Optional
 from uuid import UUID
 
 from app.core.logging import get_logger
 from app.desktop_agent import autostart
 from app.desktop_agent.clipboard_monitor import ClipboardGuardMonitor
-from app.desktop_agent.service import DesktopSanitizeResult, DesktopSanitizerService
+from app.desktop_agent.service import (
+    UNREADABLE_TERM,
+    DesktopSanitizeResult,
+    DesktopSanitizerService,
+    RulesStoreError,
+)
 from app.desktop_agent.win32_bridge import GlobalHotkeyListener, IS_WINDOWS, Win32Bridge
 from app.models.response import SeverityLevel
-from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
-
-from app.desktop_agent.service import (
-DesktopSanitizeResult,
-DesktopSanitizerService,
-RulesStoreError,
-)
 
 logger = get_logger(__name__)
 
@@ -431,10 +428,10 @@ class RulesManagerWindow(tk.Toplevel):
         try:
             # Termos que já existem no cofre são pulados e contados como ignorados.
             imported, skipped = self.service.import_rules(Path(path), password)
-        # import_rules lança ValueError para arquivo ilegível ou senha errada. Quando o commit 3
-        # do guia criar a RulesStoreError (falha ao gravar o cofre), ela deve entrar aqui também.
-        except ValueError as exc:
+        except (ValueError, RulesStoreError) as exc:
             messagebox.showerror("Importar regras", str(exc), parent=self)
+            self._refresh_table()  # parte das regras pode ter sido importada antes da falha
+            self.on_rules_changed()
             return
         self._refresh_table()
         self.on_rules_changed()
@@ -490,6 +487,7 @@ class PromptSanitizerDesktopApp:
 
         self._rules_window: Optional[RulesManagerWindow] = None
         self._hud_visible = True
+        self._closing = False
         self._tray_icon = None
 
         self._build_hud_ui()
@@ -637,7 +635,7 @@ class PromptSanitizerDesktopApp:
 
         self.rules_count_label = tk.Label(
             stats_row,
-            text=f"Regras CRUD: {len(self.service.list_rules())}",
+            text=self._rules_counter_text(),
             bg=BG_CARD,
             fg=ACCENT_BLUE,
             font=("Segoe UI", 8, "bold"),
@@ -841,8 +839,13 @@ class PromptSanitizerDesktopApp:
         )
 
     def _update_rules_counter(self) -> None:
-        count = len(self.service.list_rules())
-        self.rules_count_label.configure(text=f"Regras CRUD: {count}")
+        self.rules_count_label.configure(text=self._rules_counter_text())
+
+    def _rules_counter_text(self) -> str:
+        """Total de regras; avisa quando alguma está ilegível, porque ela não protege mais nada."""
+        rules = self.service.list_rules()
+        unreadable = sum(rule.masked_term == UNREADABLE_TERM for rule in rules)
+        return f"Regras CRUD: {len(rules)}" + (f" (⚠ {unreadable} ilegível)" if unreadable else "")
 
     def _trigger_sanitize_active_chat(self) -> None:
         """Captura e substitui o texto do chat ativo numa thread curta, para não travar a interface."""
@@ -908,18 +911,27 @@ class PromptSanitizerDesktopApp:
                 task()
             except Exception as exc:
                 logger.error("Erro em tarefa da fila da interface: %s", type(exc).__name__)
-        self.root.after(100, self._process_ui_queue)
+        if not self._closing:
+            self.root.after(100, self._process_ui_queue)
 
     def run(self) -> None:
         """Inicia os monitores em segundo plano, os atalhos globais e o loop principal do Tkinter."""
         self.monitor.start()
         self.hotkeys.start()
-        self.root.protocol("WM_DELETE_WINDOW", self.shutdown)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close_clicked)
         self.root.after(100, self._process_ui_queue)
         self.root.mainloop()
 
+    def _on_close_clicked(self) -> None:
+        """O X só esconde o HUD: a proteção continua na bandeja (para sair, use "Encerrar" no menu dela)."""
+        if IS_WINDOWS and self._tray_icon:
+            self.toggle_hud_visibility()
+        else:
+            self.shutdown()
+
     def shutdown(self) -> None:
         """Para as threads, remove os atalhos globais e fecha o aplicativo de forma organizada."""
+        self._closing = True
         self.monitor.stop()
         self.hotkeys.stop()
         if self._tray_icon:
