@@ -33,10 +33,14 @@ class CredentialsDetector(BaseDetector):
     )
 
     # 4. URLs com credenciais embutidas: protocolo://usuario:senha@host
+    # Os tamanhos são limitados para um texto longo sem espaços (ex.: imagem em base64) não travar a busca.
     URL_CRED_PATTERN = re.compile(
-        r"([a-zA-Z][a-zA-Z0-9+.-]*://[a-zA-Z0-9_.-]+:)([^@/\s]{3,64})(@[a-zA-Z0-9_.-]+)",
+        r"([a-zA-Z][a-zA-Z0-9+.-]{0,30}://[a-zA-Z0-9_.-]{1,128}:)([^@/\s]{3,64})(@[a-zA-Z0-9_.-]+)",
         re.IGNORECASE,
     )
+
+    # Tag colocada pelo próprio sanitizador, que não deve ser detectada de novo como senha
+    PLACEHOLDER_PATTERN = re.compile(r"\[[A-Z0-9_]{2,40}\]\W*")
 
     def detect(self, text: str) -> List[Detection]:
         detections: List[Detection] = []
@@ -61,7 +65,7 @@ class CredentialsDetector(BaseDetector):
         # Atribuições chave=valor
         for match in self.KEY_VAL_PATTERN.finditer(text):
             secret = match.group(1) or match.group(2)
-            if not secret:
+            if not secret or self.PLACEHOLDER_PATTERN.fullmatch(secret):
                 continue
 
             # Identifica o trecho que contém o segredo
@@ -98,7 +102,8 @@ class CredentialsDetector(BaseDetector):
         end: int,
         strategy: str,
     ) -> None:
-        if any(s <= start and end <= e for s, e in spans_seen):
+        # Só descarta o trecho idêntico; os que se sobrepõem em parte são resolvidos pelo DetectionEngine
+        if (start, end) in spans_seen:
             return
 
         token_hash = hashlib.sha256(secret.encode("utf-8")).hexdigest()[:12]

@@ -1,6 +1,10 @@
 """Testes que garantem que as regex são imunes a ReDoS (negação de serviço por expressão regular)."""
 
 import time
+
+import pytest
+
+from app.desktop_agent.service import DesktopSanitizerService
 from app.detection.engine import DetectionEngine
 
 
@@ -41,3 +45,13 @@ def test_redos_adversarial_credentials_pattern():
 
     assert duration < 0.2
 
+
+
+@pytest.mark.parametrize("unit", ["a", "1234567890 ", "123.456.789-09;fulano@empresa.com;\n", "senha=Abc12345;\n", "a.", "1."])
+def test_large_clipboard_is_sanitized_quickly(unit, tmp_path):
+    """Planilhas e textos longos sem espaço (ex.: base64) não podem travar o agente."""
+    service = DesktopSanitizerService(storage_path=tmp_path / "rules.enc.json")
+    text = (unit * 200_000)[:200_000]
+    start = time.perf_counter()
+    service.sanitize_prompt(text)
+    assert time.perf_counter() - start < 5

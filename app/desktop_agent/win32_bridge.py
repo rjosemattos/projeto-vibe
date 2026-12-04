@@ -6,6 +6,7 @@ para que os testes automatizados rodem.
 """
 
 import ctypes
+import os
 import sys
 import threading
 import time
@@ -81,7 +82,6 @@ class Win32Bridge:
         self._clipboard_lock = threading.RLock()
         self.last_external_hwnd: int = 0
         self.last_external_title: str = "Aguardando janela de Chat IA..."
-        self._own_window_titles = {"Prompt Sanitizer", "Prompt Sanitizer — Regras Confidenciais"}
 
         if IS_WINDOWS:
             self.user32 = ctypes.windll.user32
@@ -213,11 +213,18 @@ class Win32Bridge:
         self.user32.GetWindowTextW(hwnd, buf, length + 1)
         title = buf.value.strip()
 
-        if title and not any(own in title for own in self._own_window_titles):
+        # Ignora as janelas do próprio agente pelo processo, não pelo título: uma conversa chamada
+        # "Prompt Sanitizer" no navegador continua sendo uma janela externa.
+        if title and not self._is_own_window(hwnd):
             self.last_external_hwnd = hwnd
             self.last_external_title = title
 
         return (self.last_external_title, self.is_ai_context(self.last_external_title))
+
+    def _is_own_window(self, hwnd: int) -> bool:
+        pid = ctypes.c_ulong()
+        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value == os.getpid()
 
     @staticmethod
     def is_ai_context(title: str) -> bool:
@@ -272,21 +279,28 @@ class Win32Bridge:
             O texto sanitizado se a operação deu certo, ou None.
         """
         if IS_WINDOWS:
+            self.poll_active_window()  # o alvo é a janela em foco agora, não a da última verificação
             self.restore_external_window_focus()
             self._release_modifiers()
 
             # 1. Seleciona todo o texto da caixa do chat ativo (Ctrl+A) e copia (Ctrl+C)
+            sequence = self.user32.GetClipboardSequenceNumber()
             self._send_ctrl_key(VK_A)
             time.sleep(0.04)
             self._send_ctrl_key(VK_C)
-            time.sleep(0.07)
+            # Sem cópia nova, o clipboard ainda tem um texto antigo, que não pode ser colado no chat.
+            if not self._wait_clipboard_change(sequence):
+                return None
 
         raw_text = self.get_clipboard_text()
         if not raw_text or not raw_text.strip():
             return None
 
-        sanitized_text, _ = sanitize_fn(raw_text)
-        self.set_clipboard_text(sanitized_text)
+        sanitized_text, changed = sanitize_fn(raw_text)
+        if not changed:
+            return sanitized_text
+        if not self.set_clipboard_text(sanitized_text):
+            return None
 
         if IS_WINDOWS:
             time.sleep(0.03)
@@ -294,6 +308,15 @@ class Win32Bridge:
             self._send_ctrl_key(VK_V)
 
         return sanitized_text
+
+    def _wait_clipboard_change(self, sequence: int, timeout_sec: float = 0.6) -> bool:
+        """Espera o Ctrl+C simulado colocar um conteúdo novo no clipboard."""
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            if self.user32.GetClipboardSequenceNumber() != sequence:
+                return True
+            time.sleep(0.02)
+        return False
 
 
 class GlobalHotkeyListener:

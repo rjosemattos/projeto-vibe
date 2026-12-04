@@ -46,6 +46,17 @@ def _read_key_setting(name: str) -> str:
     return ""
 
 
+# Chave fixa usada pelas primeiras versões. É pública: serve só para migrar cofres antigos.
+_LEGACY_AES_KEY = hashlib.sha256(b"prompt-sanitizer-dev-aes-key-change-in-prod").digest()
+
+# Marca os termos cifrados junto com os dados da regra (ID, tag e opções).
+_BOUND_PREFIX = "v2:"
+
+
+class KeyFileError(RuntimeError):
+    """Erro gerado quando existe um arquivo de chave, mas ele não pode ser lido."""
+
+
 class RuleCryptoService:
     """Cifra os termos confidenciais em repouso e calcula o índice cego usado contra duplicidade."""
 
@@ -65,7 +76,7 @@ class RuleCryptoService:
             except Exception:
                 self._aes_key = hashlib.sha256(enc_key_str.encode("utf-8")).digest()
         else:
-            self._aes_key = self._local_key("aes", legacy=b"prompt-sanitizer-dev-aes-key-change-in-prod")
+            self._aes_key = self._local_key("aes")
 
         if hmac_key:
             self._hmac_key = hmac_key
@@ -79,69 +90,86 @@ class RuleCryptoService:
             except Exception:
                 self._hmac_key = hashlib.sha256(blind_key_str.encode("utf-8")).digest()
         else:
-            self._hmac_key = self._local_key("blind", legacy=b"prompt-sanitizer-dev-blind-index-key-change-in-prod")
+            self._hmac_key = self._local_key("blind")
 
         # Instância reutilizada para cifrar e decifrar todos os termos com a mesma chave.
         self._aesgcm = AESGCM(self._aes_key)
 
     @staticmethod
-    def _local_key(name: str, legacy: bytes) -> bytes:
+    def _local_key(name: str) -> bytes:
         """Devolve a chave aleatória desta instalação, salva na pasta de dados (permissão 0600).
 
-        Antigamente era usada uma chave fixa e pública. Para que cofres antigos continuem legíveis,
-        a chave legada ainda é usada quando já existe um cofre de regras, mas nenhum arquivo de
-        chave local foi gerado.
+        Um arquivo de chave danificado nunca é sobrescrito: sem ele as regras não podem ser
+        decifradas, então o erro é mostrado para o usuário poder restaurar o arquivo.
         """
+        from app.core.paths import get_data_dir
+
+        key_path = get_data_dir() / f".{name}.key"
+        if key_path.exists():
+            try:
+                raw = base64.b64decode(key_path.read_text(encoding="ascii").strip(), validate=True)
+            except (OSError, ValueError) as exc:
+                raise KeyFileError(f"Não foi possível ler a chave em {key_path}.") from exc
+            if len(raw) != 32:
+                raise KeyFileError(f"O arquivo de chave {key_path} está danificado.")
+            return raw
+
+        key = secrets.token_bytes(32)
         try:
-            from app.core.paths import get_data_dir
-
-            data_dir = get_data_dir()
-            key_path = data_dir / f".{name}.key"
-            if key_path.exists():
-                raw = base64.b64decode(key_path.read_text(encoding="ascii").strip())
-                if len(raw) == 32:
-                    return raw
-            elif (data_dir / "rules.enc.json").exists():
-                return hashlib.sha256(legacy).digest()
-
-            key = secrets.token_bytes(32)
             tmp_path = key_path.with_suffix(".tmp")
             fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="ascii") as fh:
                 fh.write(base64.b64encode(key).decode("ascii"))
             os.replace(tmp_path, key_path)
-            return key
-        except Exception as exc:
-            logger.error("Não foi possível salvar a chave local (%s); usando a chave legada de desenvolvimento.", type(exc).__name__)
-            return hashlib.sha256(legacy).digest()
+        except OSError as exc:
+            # Pasta sem permissão de escrita: o cofre também não será gravado, só a sessão atual funciona.
+            logger.error("Não foi possível salvar a chave local: %s", type(exc).__name__)
+        return key
 
-    def encrypt(self, plain_text: str) -> str:
+    def encrypt(self, plain_text: str, context: Optional[bytes] = None) -> str:
         """Cifra um termo com AES-256-GCM, usando um nonce aleatório de 12 bytes.
 
-        Retorna uma string Base64 com: nonce (12 bytes) + texto cifrado + tag (16 bytes).
+        O `context` (dados associados) não é cifrado, mas fica autenticado: se ele mudar, a
+        decifragem falha. Retorna Base64 com: nonce (12 bytes) + texto cifrado + tag (16 bytes).
         """
         if not plain_text or not plain_text.strip():
             raise ValueError("O termo para cifragem não pode ser vazio.")
 
         nonce = secrets.token_bytes(12)
         data = plain_text.strip().encode("utf-8")
-        ciphertext = self._aesgcm.encrypt(nonce, data, None)
-        return base64.b64encode(nonce + ciphertext).decode("ascii")
+        ciphertext = self._aesgcm.encrypt(nonce, data, context)
+        encoded = base64.b64encode(nonce + ciphertext).decode("ascii")
+        return encoded if context is None else _BOUND_PREFIX + encoded
 
-    def decrypt(self, encrypted_payload: str) -> str:
-        """Decifra o conteúdo, validando a integridade e a tag de autenticação."""
+    def decrypt(self, encrypted_payload: str, context: Optional[bytes] = None) -> str:
+        """Decifra o conteúdo, validando a tag de autenticação e o contexto informado."""
         if not encrypted_payload:
             raise ValueError("Payload de cifragem vazio.")
+        if self.is_bound(encrypted_payload) != (context is not None):
+            raise ValueError("Formato do termo cifrado não corresponde ao esperado.")
+        return self._open(self._aesgcm, encrypted_payload.removeprefix(_BOUND_PREFIX), context)
 
+    def decrypt_legacy(self, encrypted_payload: str) -> str:
+        """Decifra um termo de versões antigas (sem contexto), com a chave atual ou a chave legada."""
         try:
-            raw_bytes = base64.b64decode(encrypted_payload.encode("ascii"))
+            return self.decrypt(encrypted_payload)
+        except ValueError:
+            if self.is_bound(encrypted_payload):
+                raise
+            return self._open(AESGCM(_LEGACY_AES_KEY), encrypted_payload, None)
+
+    @staticmethod
+    def is_bound(encrypted_payload: str) -> bool:
+        """True se o termo foi cifrado junto com os dados da regra."""
+        return encrypted_payload.startswith(_BOUND_PREFIX)
+
+    @staticmethod
+    def _open(cipher: AESGCM, encoded: str, context: Optional[bytes]) -> str:
+        try:
+            raw_bytes = base64.b64decode(encoded.encode("ascii"))
             if len(raw_bytes) < 28:  # 12 bytes de nonce + 16 bytes da tag de autenticação
                 raise ValueError("Payload criptográfico menor que o tamanho mínimo.")
-
-            nonce = raw_bytes[:12]
-            ciphertext_with_tag = raw_bytes[12:]
-            decrypted = self._aesgcm.decrypt(nonce, ciphertext_with_tag, None)
-            return decrypted.decode("utf-8")
+            return cipher.decrypt(raw_bytes[:12], raw_bytes[12:], context).decode("utf-8")
         except Exception as exc:
             raise ValueError("Falha ao decifrar termo: integridade inválida ou chave incorreta.") from exc
 
@@ -162,6 +190,7 @@ class RuleCryptoService:
         if length <= 4:
             return f"{clean[0]}**{clean[-1]}"
         return f"{clean[0]}***{clean[-1]}"
+
 
 BACKUP_FORMAT = "prompt-sanitizer-rules-backup"
 MIN_BACKUP_PASSWORD_LENGTH = 8
@@ -197,7 +226,7 @@ def encrypt_backup(data: bytes, password: str) -> dict:
 
 def decrypt_backup(payload: dict, password: str) -> bytes:
     """Decifra o backup das regras; lança ValueError se a senha estiver errada ou o arquivo tiver sido alterado."""
-    if payload.get("format") != BACKUP_FORMAT or payload.get("version") != 1:
+    if not isinstance(payload, dict) or payload.get("format") != BACKUP_FORMAT or payload.get("version") != 1:
         raise ValueError("Arquivo de backup inválido.")
     try:
         salt = base64.b64decode(payload["salt"])

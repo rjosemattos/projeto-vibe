@@ -4,7 +4,7 @@ Feito para substituir vários termos em uma única passada:
 1. Monta uma regex de alternativas ordenada do termo mais longo para o mais curto, evitando colisões entre trechos.
 2. Escapa todos os termos com re.escape(), o que elimina o risco de ataques de ReDoS.
 3. Usa limites de palavra que entendem Unicode (acentos) para a opção "palavra inteira".
-4. Faz uma única substituição por grupo (diferencia e não diferencia maiúsculas),
+4. Faz uma única substituição com todas as regras juntas,
    o que impede substituições em cascata (um termo sendo trocado dentro da tag de outro).
 """
 
@@ -59,44 +59,22 @@ class CustomObfuscationEngine:
         if not text or not rules:
             return text, []
 
-        cs_rules = [r for r in rules if r.case_sensitive]
-        ci_rules = [r for r in rules if not r.case_sensitive]
-
-        current_text = text
-        all_matches: List[CustomMatch] = []
-
-        # 1. Primeiro as regras que diferenciam maiúsculas
-        if cs_rules:
-            current_text, cs_matches = cls._apply_group(current_text, cs_rules, flags=0)
-            all_matches.extend(cs_matches)
-
-        # 2. Depois as que não diferenciam
-        if ci_rules:
-            current_text, ci_matches = cls._apply_group(
-                current_text, ci_rules, flags=re.IGNORECASE
-            )
-            all_matches.extend(ci_matches)
-
-        return current_text, all_matches
-
-    @classmethod
-    def _apply_group(
-        cls, text: str, rules: List[DecryptedRule], flags: int
-    ) -> Tuple[str, List[CustomMatch]]:
-        """Compila e executa a substituição de passada única para um grupo de regras."""
-        # Ordena do maior para o menor, priorizando termos mais longos e específicos
-        sorted_rules = sorted(rules, key=lambda r: len(r.term), reverse=True)
+        # Termos mais longos primeiro; no empate, os que diferenciam maiúsculas (mais específicos)
+        sorted_rules = sorted(rules, key=lambda r: (-len(r.term), not r.case_sensitive))
 
         group_map: Dict[str, DecryptedRule] = {}
         patterns: List[str] = []
 
         for idx, rule in enumerate(sorted_rules):
             group_name = f"cr_{idx}"
-            pattern_chunk = rf"(?P<{group_name}>{cls._make_pattern(rule.term, rule.match_whole_word)})"
-            patterns.append(pattern_chunk)
+            pattern = cls._make_pattern(rule.term, rule.match_whole_word)
+            if not rule.case_sensitive:
+                pattern = f"(?i:{pattern})"  # ignora maiúsculas só neste termo
+            patterns.append(f"(?P<{group_name}>{pattern})")
             group_map[group_name] = rule
 
-        combined_regex = re.compile("|".join(patterns), flags=flags | re.UNICODE)
+        # Uma única regex para todas as regras: a tag de uma nunca é trocada por outra
+        combined_regex = re.compile("|".join(patterns))
         matches_found: List[CustomMatch] = []
 
         def _replacement_callback(match: re.Match) -> str:

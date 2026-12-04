@@ -147,6 +147,8 @@ Com o agente rodando no Windows, você tem **dois fluxos de proteção simultân
    * Antes de apertar `Enter`, pressione **`Ctrl + Shift + S`** (ou clique no botão **"⚡ Limpar Campo do Chat Ativo"** no HUD flutuante).
    * O Agente captura o texto do campo ativo, substitui todos os dados sensíveis pelas respectivas tags e cola o texto limpo de volta no mesmo lugar instantaneamente!
 
+> Fechar o HUD no **X** só o esconde; a proteção continua na bandeja. Para sair, use **Encerrar Prompt Sanitizer** no menu do ícone.
+
 #### ⌨️ Atalhos Globais do Windows
 | Atalho Global | Ação Executada |
 | :--- | :--- |
@@ -157,7 +159,7 @@ Com o agente rodando no Windows, você tem **dois fluxos de proteção simultân
 #### 🔐 Gerenciando Termos Confidenciais (CRUD Desktop)
 * Clique no botão **"🔐 Termos Confidenciais (CRUD)"** no HUD (ou pelo ícone da bandeja do sistema).
 * Cadastre termos sensíveis (ex: `CESAR` ➔ `[COMPANY_SENSITIVE]`, `Projeto Vibe` ➔ `[PROJETO_SECRETO]`), escolha se diferencia maiúsculas/minúsculas (*Case-Sensitive*) e se exige palavra inteira.
-* Os termos ficam salvos localmente de forma criptografada com **AES-256-GCM** em `%APPDATA%\PromptSanitizer\rules.enc.json`, exibindo apenas prévias mascaradas (`C***R`).
+* Os termos ficam salvos localmente de forma criptografada com **AES-256-GCM** em `%APPDATA%\PromptSanitizer\rules.enc.json`, exibindo apenas prévias mascaradas (`C***R`). A tag e as opções são autenticadas junto: se alguém as alterar no arquivo, a regra aparece como `*** (ilegível)` e o HUD avisa.
 
 ---
 
@@ -205,7 +207,7 @@ O código de saída é `10` quando dados sensíveis foram encontrados e `0` quan
 
 ## 🔑 6. Chaves de Criptografia
 
-Sem configuração, cada instalação gera chaves **aleatórias** (`.aes.key` e `.blind.key`, permissão `0600`) em `%APPDATA%\PromptSanitizer` (Windows) ou `~/.config/prompt-sanitizer` (Linux/macOS). Cofres já existentes continuam legíveis com a chave legada até serem recriados. Para usar chaves próprias, defina `PROMPT_SANITIZER_ENCRYPTION_KEY` e `PROMPT_SANITIZER_BLIND_INDEX_KEY` (Base64 de 32 bytes) como variáveis de ambiente ou em um arquivo `.env` na pasta de onde o agente é iniciado. Use `PROMPT_SANITIZER_DATA_DIR` para mudar a pasta de dados. **Faça backup da pasta**: sem as chaves, as regras não podem ser decifradas. Um `rules.enc.json` ilegível é preservado como `rules.enc.corrupt`.
+Sem configuração, cada instalação gera chaves **aleatórias** (`.aes.key` e `.blind.key`, permissão `0600`) em `%APPDATA%\PromptSanitizer` (Windows) ou `~/.config/prompt-sanitizer` (Linux/macOS). Cofres de versões antigas são migrados automaticamente na primeira abertura (depois disso, versões anteriores do agente não conseguem mais lê-los). Um arquivo de chave danificado nunca é sobrescrito: o agente avisa e não inicia. Para usar chaves próprias, defina `PROMPT_SANITIZER_ENCRYPTION_KEY` e `PROMPT_SANITIZER_BLIND_INDEX_KEY` (Base64 de 32 bytes) como variáveis de ambiente ou em um arquivo `.env` na pasta de onde o agente é iniciado. Use `PROMPT_SANITIZER_DATA_DIR` para mudar a pasta de dados. **Faça backup da pasta**: sem as chaves, as regras não podem ser decifradas. Um `rules.enc.json` ilegível é preservado como `rules.enc.corrupt` e restaurado da cópia automática `rules.enc.bak`.
 
 ---
 

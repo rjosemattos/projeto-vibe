@@ -1,9 +1,11 @@
 """Testes de exportação e importação do cofre de regras confidenciais."""
 
+import json
 from pathlib import Path
 
 import pytest
 
+from app.core.crypto import encrypt_backup
 from app.desktop_agent.service import DesktopSanitizerService
 
 PASSWORD = "senha-forte-123"
@@ -46,3 +48,13 @@ def test_export_requires_minimum_password_length(tmp_path: Path):
     service = _service(tmp_path, "origem")
     with pytest.raises(ValueError, match="pelo menos 8"):
         service.export_rules(tmp_path / "regras.psbackup", "curta")
+
+
+def test_import_skips_malformed_items_and_rejects_other_json(tmp_path: Path):
+    service = _service(tmp_path, "destino")
+    backup = tmp_path / "regras.psbackup"
+    backup.write_text(json.dumps(encrypt_backup(b'[{"x": 1}, 7]', PASSWORD)), encoding="utf-8")
+    assert service.import_rules(backup, PASSWORD) == (0, 2)
+    backup.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="inválido"):
+        service.import_rules(backup, PASSWORD)

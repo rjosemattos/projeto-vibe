@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from app.core.crypto import RuleCryptoService
+from app.core.crypto import KeyFileError, RuleCryptoService
 from app.desktop_agent.service import DesktopSanitizerService
 
 
@@ -25,13 +25,14 @@ def test_local_keys_are_random_per_install(tmp_path, monkeypatch):
         assert mode == 0o600
 
 
-def test_legacy_store_keeps_legacy_key(tmp_path, monkeypatch):
+@pytest.mark.parametrize("content", ["@@@", "Y3VydGE="])
+def test_damaged_key_file_is_reported_and_never_overwritten(tmp_path, monkeypatch, content):
     monkeypatch.setenv("PROMPT_SANITIZER_DATA_DIR", str(tmp_path))
-    (tmp_path / "rules.enc.json").write_text("[]", encoding="utf-8")
-    import hashlib
-
-    legacy = hashlib.sha256(b"prompt-sanitizer-dev-aes-key-change-in-prod").digest()
-    assert RuleCryptoService()._aes_key == legacy
+    key_file = tmp_path / ".aes.key"
+    key_file.write_text(content, encoding="ascii")
+    with pytest.raises(KeyFileError):
+        RuleCryptoService()
+    assert key_file.read_text(encoding="ascii") == content
 
 
 def test_corrupt_store_is_preserved(tmp_path):
